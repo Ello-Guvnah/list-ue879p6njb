@@ -521,6 +521,36 @@
     .delta.up { color: var(--up); }
     .delta.down { color: var(--down); }
 
+    .price-spot {
+      flex-shrink: 0;
+      align-self: stretch;
+      min-width: 56px;
+      min-height: var(--tap);
+      padding: 4px 8px;
+      display: flex;
+      flex-direction: column;
+      align-items: flex-end;
+      justify-content: center;
+      text-align: right;
+      font-size: 13px;
+      font-weight: 650;
+      font-variant-numeric: tabular-nums;
+      color: var(--text);
+      line-height: 1.15;
+      border-radius: var(--radius-sm);
+      touch-action: manipulation;
+    }
+    .price-spot.empty { color: var(--muted); font-weight: 550; }
+    .price-spot .price-last {
+      margin-top: 2px;
+      font-size: 10px;
+      font-weight: 600;
+      letter-spacing: 0.03em;
+      text-transform: lowercase;
+      color: var(--muted);
+    }
+    .price-spot:active { background: rgba(243, 240, 234, 0.06); }
+
     .tag {
       font-size: 10px;
       font-weight: 600;
@@ -904,7 +934,7 @@
 
   <div class="modal-backdrop" id="priceSheet" hidden>
     <div class="sheet" role="dialog" aria-modal="true" aria-labelledby="priceTitle">
-      <h2 id="priceTitle">Price paid</h2>
+      <h2 id="priceTitle">Set price</h2>
       <p class="subtitle" style="margin-bottom:12px">Optional — skip if you don’t have it.</p>
       <div class="row-2">
         <div class="field">
@@ -1496,53 +1526,103 @@
         return null;
       }
 
+      function rememberedPrice(item) {
+        if (item.unitPrice != null && isFinite(Number(item.unitPrice))) return Number(item.unitPrice);
+        if (item.lastPaid && item.lastPaid.price != null && isFinite(Number(item.lastPaid.price))) return Number(item.lastPaid.price);
+        return null;
+      }
+
+      function rememberedUnit(item) {
+        if (item.unit) return item.unit;
+        if (item.lastPaid && item.lastPaid.unit) return item.lastPaid.unit;
+        return "";
+      }
+
+      function applyPrice(item, price, unit) {
+        var p = price != null && price !== "" && isFinite(Number(price)) ? Number(price) : null;
+        if (p == null) {
+          if (item.purchased) {
+            item.tripPrice = null;
+            item.tripQty = null;
+            item.tripUnit = null;
+          }
+          return;
+        }
+        if (unit) item.unit = unit;
+        if (item.lastPaid && item.lastPaid.price != null && Number(item.lastPaid.price) !== p) {
+          item.prevPaid = item.lastPaid;
+        }
+        item.unitPrice = p;
+        item.lastPaid = { price: p, unit: item.unit || "", qty: item.qty || "", date: todayISO() };
+        if (item.purchased) {
+          item.tripPrice = p;
+          item.tripQty = item.qty;
+          item.tripUnit = item.unit || "";
+        }
+      }
+
+      function applyRememberedToTrip(item) {
+        var p = rememberedPrice(item);
+        if (p == null) return;
+        if (item.unitPrice == null) item.unitPrice = p;
+        if (!item.unit) {
+          var unit = rememberedUnit(item);
+          if (unit) item.unit = unit;
+        }
+        item.tripPrice = p;
+        item.tripQty = item.qty;
+        item.tripUnit = item.unit || rememberedUnit(item) || "";
+      }
+
+      function itemTripPrice(item) {
+        if (item.tripPrice != null && isFinite(Number(item.tripPrice))) return Number(item.tripPrice);
+        return rememberedPrice(item);
+      }
+
+      function itemTripQty(item) {
+        return item.tripQty != null ? item.tripQty : item.qty;
+      }
+
       function tripTotal(ls) {
         ls = ls || active();
         var sum = 0;
         var any = false;
         ls.items.forEach(function (item) {
           if (!item.purchased) return;
-          var total = item.tripPrice != null ? lineTotal(item.tripQty || item.qty, item.tripPrice) : lineTotal(item.qty, item.unitPrice);
+          var total = lineTotal(itemTripQty(item), itemTripPrice(item));
           if (total != null) { sum += total; any = true; }
         });
         return any ? roundMoney(sum) : 0;
       }
 
       function recordPurchasePrice(item, price, unit) {
-        var p = price != null && price !== "" && isFinite(Number(price)) ? Number(price) : item.unitPrice;
-        if (p != null && isFinite(p)) {
-          if (item.lastPaid && item.lastPaid.price != null && item.lastPaid.price !== p) {
-            item.prevPaid = item.lastPaid;
-          }
-          item.unitPrice = p;
-          if (unit) item.unit = unit;
-          item.tripPrice = p;
-          item.tripQty = item.qty;
-          item.tripUnit = item.unit || unit || "";
-          item.lastPaid = { price: p, unit: item.unit || "", qty: item.qty || "", date: todayISO() };
-        } else if (item.unitPrice != null) {
-          item.tripPrice = item.unitPrice;
-          item.tripQty = item.qty;
-          item.tripUnit = item.unit || "";
-        }
+        var p = price != null && price !== "" && isFinite(Number(price)) ? Number(price) : rememberedPrice(item);
+        if (p != null) applyPrice(item, p, unit || rememberedUnit(item));
+        else applyRememberedToTrip(item);
+        if (item.purchased && item.tripPrice == null && rememberedPrice(item) != null) applyRememberedToTrip(item);
+      }
+
+      function priceSpotLabel(item) {
+        var p = item.purchased ? itemTripPrice(item) : rememberedPrice(item);
+        if (p == null) return { text: "$ —", empty: true, last: false };
+        var qty = item.purchased ? itemTripQty(item) : item.qty;
+        var n = parseQtyNumber(qty);
+        var text = (n != null && n !== 1) ? (n + " × " + formatMoney(p)) : formatMoney(p);
+        var last = !item.purchased && item.tripPrice == null;
+        return { text: text, empty: false, last: last };
       }
 
       var justCheckedId = null;
 
-      function toggleItem(id, skipSheet) {
+      function toggleItem(id) {
         var item = findItem(id);
         if (!item) return;
         snapshot(item.purchased ? "Unchecked " + item.name : "Checked " + item.name);
         item.purchased = !item.purchased;
         justCheckedId = item.purchased ? id : null;
         if (item.purchased) {
-          if (!skipSheet && item.unitPrice == null) {
-            pendingCheckId = id;
-            openPriceSheet(item);
-          } else {
-            recordPurchasePrice(item, item.unitPrice, item.unit);
-            showToast("Checked " + item.name);
-          }
+          applyRememberedToTrip(item);
+          showToast("Checked " + item.name);
         } else {
           item.tripPrice = null;
           item.tripQty = null;
@@ -1616,7 +1696,16 @@
         }
         if (fields.unit != null) item.unit = fields.unit;
         if (fields.unitPrice !== undefined) {
-          item.unitPrice = fields.unitPrice;
+          if (fields.unitPrice != null && isFinite(Number(fields.unitPrice))) {
+            applyPrice(item, Number(fields.unitPrice), fields.unit);
+          } else {
+            item.unitPrice = null;
+            if (item.purchased) {
+              item.tripPrice = null;
+              item.tripQty = null;
+              item.tripUnit = null;
+            }
+          }
         }
         item.regular = !!fields.regular;
         if (fields.parQty != null) item.parQty = fields.parQty;
@@ -1630,8 +1719,8 @@
         snapshot("Reset");
         var bought = ls.items.filter(function (item) { return item.purchased; });
         var itemsRec = bought.map(function (item) {
-          var price = item.tripPrice != null ? item.tripPrice : item.unitPrice;
-          var qty = item.tripQty != null ? item.tripQty : item.qty;
+          var price = itemTripPrice(item);
+          var qty = itemTripQty(item);
           return {
             id: item.id,
             name: item.name,
@@ -1706,8 +1795,8 @@
       function currentTripCsv() {
         var ls = active();
         var items = ls.items.filter(function (i) { return i.purchased; }).map(function (item) {
-          var price = item.tripPrice != null ? item.tripPrice : item.unitPrice;
-          var qty = item.tripQty != null ? item.tripQty : item.qty;
+          var price = itemTripPrice(item);
+          var qty = itemTripQty(item);
           return {
             name: item.name, section: item.section, qty: qty || "",
             unit: item.tripUnit || item.unit || "", unitPrice: price,
@@ -1951,19 +2040,32 @@
           cycleOrPickSection(item.id);
         });
         meta.appendChild(secBtn);
-        var paid = priceMeta(item);
-        if (paid) {
-          var priceEl = document.createElement("span");
-          priceEl.className = "price-meta";
-          priceEl.setAttribute("data-testid", "price-" + item.id);
-          priceEl.innerHTML = paid;
-          meta.appendChild(priceEl);
-        }
         body.appendChild(meta);
 
         toggle.appendChild(check);
         toggle.appendChild(body);
         toggle.addEventListener("click", function () { toggleItem(item.id); });
+
+        var spot = priceSpotLabel(item);
+        var priceBtn = document.createElement("button");
+        priceBtn.type = "button";
+        priceBtn.className = "price-spot" + (spot.empty ? " empty" : "");
+        priceBtn.setAttribute("data-testid", "price-spot-" + item.id);
+        priceBtn.setAttribute("aria-label", spot.empty ? ("Set price for " + item.name) : ("Edit price for " + item.name + ", " + spot.text));
+        var priceText = document.createElement("span");
+        priceText.textContent = spot.text;
+        priceBtn.appendChild(priceText);
+        if (spot.last) {
+          var lastHint = document.createElement("span");
+          lastHint.className = "price-last";
+          lastHint.textContent = "last";
+          priceBtn.appendChild(lastHint);
+        }
+        priceBtn.addEventListener("click", function (e) {
+          e.preventDefault();
+          e.stopPropagation();
+          openPriceSheet(item);
+        });
 
         var actions = document.createElement("div");
         actions.className = "item-actions";
@@ -1992,6 +2094,7 @@
         actions.appendChild(edit);
         actions.appendChild(del);
         row.appendChild(toggle);
+        row.appendChild(priceBtn);
         row.appendChild(actions);
         return row;
       }
@@ -2055,8 +2158,8 @@
         els.editQty.value = item.qty || "";
         populateSectionSelects();
         els.editSection.value = item.section;
-        els.editPrice.value = item.unitPrice != null ? item.unitPrice : "";
-        els.editUnit.value = item.unit || "";
+        els.editPrice.value = rememberedPrice(item) != null ? rememberedPrice(item) : "";
+        els.editUnit.value = rememberedUnit(item);
         els.editRegular.checked = !!item.regular;
         els.editPar.value = item.parQty || "";
         els.editSheet.hidden = false;
@@ -2071,9 +2174,10 @@
 
       function openPriceSheet(item) {
         hideToast();
-        els.priceValue.value = item.unitPrice != null ? item.unitPrice : "";
+        pendingCheckId = item.id;
+        els.priceValue.value = rememberedPrice(item) != null ? rememberedPrice(item) : "";
         populateSectionSelects();
-        els.priceUnit.value = item.unit || "";
+        els.priceUnit.value = rememberedUnit(item);
         els.priceSheet.hidden = false;
         els.priceValue.focus();
       }
@@ -2341,17 +2445,7 @@
           closeEditSheet();
         });
         els.priceSkip.addEventListener("click", function () {
-          var id = pendingCheckId;
           closePriceSheet();
-          if (id) {
-            var item = findItem(id);
-            if (item && item.purchased) {
-              recordPurchasePrice(item, item.unitPrice, item.unit);
-              showToast("Checked " + item.name);
-            }
-            saveState();
-            render();
-          }
         });
         els.priceSave.addEventListener("click", function () {
           var id = pendingCheckId;
@@ -2361,8 +2455,9 @@
           if (id) {
             var item = findItem(id);
             if (item) {
-              recordPurchasePrice(item, price === "" ? null : Number(price), unit);
-              if (item.purchased) showToast("Checked " + item.name);
+              snapshot("Priced " + item.name);
+              applyPrice(item, price === "" ? null : Number(price), unit);
+              showToast("Saved price for " + item.name);
             }
             saveState();
             render();
